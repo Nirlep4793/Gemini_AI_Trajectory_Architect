@@ -1,0 +1,183 @@
+import tkinter as tk
+from PIL import Image, ImageTk
+import numpy as np
+import math
+from scipy.interpolate import make_interp_spline
+
+class RocketState:
+    def __init__(self, initial_mass, thrust_force, burn_time, launch_angle_deg):
+        self.x = 0.0
+        self.y = 0.0
+        self.vx = 0.0
+        self.vy = 0.0
+        self.mass = initial_mass
+        self.initial_mass = initial_mass
+        self.thrust_force = thrust_force
+        self.burn_time = burn_time
+        self.launch_angle_rad = math.radians(launch_angle_deg)
+        self.thrust_x = thrust_force * math.cos(self.launch_angle_rad)
+        self.thrust_y = thrust_force * math.sin(self.launch_angle_rad)
+
+def simulate_flight(state, gravity=9.81, drag_coeff=0.005, timestep=0.02):
+    fuel_mass = state.initial_mass * 0.2
+    burn_rate = fuel_mass / state.burn_time if state.burn_time > 0 else 0.0
+
+    x_points, y_points = [0.0], [0.0]
+    vx_points, vy_points = [0.0], [0.0]
+    current_time = 0.0
+
+    while state.y >= 0 or current_time == 0.0:
+        is_thrusting = current_time < state.burn_time
+        Tx = state.thrust_x if is_thrusting else 0.0
+        Ty = state.thrust_y if is_thrusting else 0.0
+
+        if is_thrusting:
+            state.mass = max(state.mass - burn_rate * timestep, state.initial_mass - fuel_mass)
+        else:
+            state.mass = max(state.mass, state.initial_mass - fuel_mass)
+
+        V = math.sqrt(state.vx ** 2 + state.vy ** 2)
+        if V > 0:
+            theta_v = math.atan2(state.vy, state.vx)
+            F_drag = drag_coeff * V ** 2
+            Dx = -F_drag * math.cos(theta_v)
+            Dy = -F_drag * math.sin(theta_v)
+        else:
+            Dx, Dy = 0.0, 0.0
+
+        Fg = state.mass * gravity
+        Fnet_x = Tx + Dx
+        Fnet_y = Ty + Dy - Fg
+
+        ax = Fnet_x / state.mass
+        ay = Fnet_y / state.mass
+
+        state.vx += ax * timestep
+        state.vy += ay * timestep
+        state.x += state.vx * timestep
+        state.y += state.vy * timestep
+
+        current_time += timestep
+        x_points.append(state.x)
+        y_points.append(max(0.0, state.y))
+        vx_points.append(state.vx)
+        vy_points.append(state.vy)
+
+        if state.y < 0 and current_time > 0.2:
+            break
+
+    return np.array(x_points), np.array(y_points), np.array(vx_points), np.array(vy_points)
+
+def smooth_trajectory(x, y, points=1500):
+    t = np.linspace(0, 1, len(x))
+    spl_x = make_interp_spline(t, x, k=3)
+    spl_y = make_interp_spline(t, y, k=3)
+    t_new = np.linspace(0, 1, points)
+    return spl_x(t_new), spl_y(t_new)
+
+class RocketAnimation(tk.Tk):
+    def __init__(self, x_data, y_data, vx_data, vy_data):
+        super().__init__()
+        self.title("Rocket Trajectory Simulator - Tkinter Animation (Dynamic Path)")
+        self.canvas_width = 800
+        self.canvas_height = 400
+        self.padding = 50  
+        self.canvas = tk.Canvas(self, width=self.canvas_width, height=self.canvas_height, bg='white')
+        self.canvas.pack()
+
+        self.x_data, self.y_data = smooth_trajectory(x_data, y_data)
+        self.vx_data, self.vy_data = vx_data, vy_data
+
+        self.max_x = max(self.x_data)*1.1
+        self.max_y = max(self.y_data)*1.1
+
+        self.draw_axes()
+
+        self.image_path = "rocket_image.jpg"  # Ensure this is your transparent PNG
+        orig_img = Image.open(self.image_path).convert("RGBA")
+        self.base_img = orig_img.resize((40, 40), Image.Resampling.LANCZOS)
+        self.rocket_img = ImageTk.PhotoImage(self.base_img)
+        self.rocket = self.canvas.create_image(self.padding, self.canvas_height - self.padding, image=self.rocket_img)
+
+        # Initialize dynamic path drawing variables correctly here to avoid error
+        init_x = self.padding + (self.x_data[0] / self.max_x) * (self.canvas_width - 2 * self.padding)
+        init_y = self.canvas_height - self.padding - (self.y_data[0] / self.max_y) * (self.canvas_height - 2 * self.padding)
+        self.path_coords = [init_x, init_y, init_x, init_y]  # Initialize with two identical points
+        self.path_line = self.canvas.create_line(self.path_coords, fill='red', width=2)
+
+        self.apex_index = np.argmax(self.y_data)
+        self.apex_x, self.apex_y = self.x_data[self.apex_index], self.y_data[self.apex_index]
+        self.mark_apogee()
+
+        self.index = 0
+        self.animate()
+
+    def draw_axes(self):
+        self.canvas.create_line(self.padding, self.canvas_height - self.padding,
+                                self.canvas_width - self.padding, self.canvas_height - self.padding, arrow=tk.LAST)
+        self.canvas.create_line(self.padding, self.canvas_height - self.padding,
+                                self.padding, self.padding, arrow=tk.LAST)
+        num_ticks = 10
+        for i in range(num_ticks+1):
+            x = self.padding + i * (self.canvas_width - 2*self.padding) / num_ticks
+            self.canvas.create_line(x, self.canvas_height - self.padding, x, self.canvas_height - self.padding + 5)
+            label = f"{(self.max_x/num_ticks)*i:.0f}"
+            self.canvas.create_text(x, self.canvas_height - self.padding + 15, text=label)
+        for i in range(num_ticks+1):
+            y = self.canvas_height - self.padding - i * (self.canvas_height - 2*self.padding) / num_ticks
+            self.canvas.create_line(self.padding - 5, y, self.padding, y)
+            label = f"{(self.max_y/num_ticks)*i:.0f}"
+            self.canvas.create_text(self.padding - 25, y, text=label)
+        self.canvas.create_text(self.canvas_width/2, self.canvas_height - 10, text="Horizontal Distance (m)", font=('Arial', 12))
+        self.canvas.create_text(20, self.canvas_height/2, text="Altitude (m)", font=('Arial', 12), angle=90)
+
+    def mark_apogee(self):
+        cx = self.padding + (self.apex_x / self.max_x) * (self.canvas_width - 2*self.padding)
+        cy = self.canvas_height - self.padding - (self.apex_y / self.max_y) * (self.canvas_height - 2*self.padding)
+        r = 7
+        self.canvas.create_oval(cx-r, cy-r, cx+r, cy+r, fill='green', outline='black')
+        self.canvas.create_text(cx, cy-15, text=f"Apogee\n({self.apex_x:.1f}, {self.apex_y:.1f})", fill='green', font=('Arial', 10), justify='center')
+
+    def animate(self):
+        if self.index < len(self.x_data):
+            cx = self.padding + (self.x_data[self.index] / self.max_x) * (self.canvas_width - 2*self.padding)
+            cy = self.canvas_height - self.padding - (self.y_data[self.index] / self.max_y) * (self.canvas_height - 2*self.padding)
+
+            # Append current coords to path list
+            self.path_coords.append(cx)
+            self.path_coords.append(cy)
+            self.canvas.coords(self.path_line, *self.path_coords)
+
+            if self.index < len(self.x_data)-1:
+                vx = self.x_data[self.index + 1] - self.x_data[self.index]
+                vy = self.y_data[self.index + 1] - self.y_data[self.index]
+            else:
+                vx = self.x_data[self.index] - self.x_data[self.index -1]
+                vy = self.y_data[self.index] - self.y_data[self.index -1]
+
+            angle = math.degrees(math.atan2(vy, vx)) - 90
+
+            rotated_img = self.base_img.rotate(angle, expand=True)
+            self.rocket_img = ImageTk.PhotoImage(rotated_img)
+            self.canvas.itemconfig(self.rocket, image=self.rocket_img)
+            self.canvas.coords(self.rocket, cx, cy)
+
+            self.index += 1
+            self.after(10, self.animate)
+
+if __name__ == "__main__":
+    import sys
+    try:
+        initial_mass = float(input("Enter initial rocket mass (kg): "))
+        thrust_force = float(input("Enter constant thrust force (N): "))
+        burn_time = float(input("Enter fuel burn time (s): "))
+        launch_angle_deg = float(input("Enter launch angle (degrees, 0-90): "))
+    except Exception as e:
+        print("Invalid input:", e)
+        sys.exit(1)
+
+    rocket_state = RocketState(initial_mass, thrust_force, burn_time, launch_angle_deg)
+    x_path, y_path, vx_path, vy_path = simulate_flight(rocket_state)
+
+    app = RocketAnimation(x_path, y_path, vx_path, vy_path)
+    app.mainloop()
